@@ -1,0 +1,11 @@
+# 连接手机 / 模拟器调试运行
+cd chef
+flutter pub get
+flutter run --dart-define=BASE_URL=http://192.168.5.2:8000
+./scripts\run.ps1 -DeviceId QV770MWSMM
+
+# 打正式 APK
+flutter build apk --release --dart-define=BASE_URL=http://192.168.5.2:8000
+
+# 打调试 APK
+flutter build apk --debug --dart-define=BASE_URL=http://192.168.5.2:8000

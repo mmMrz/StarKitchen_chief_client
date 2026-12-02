@@ -1,0 +1,129 @@
+name: Build & Release APK
+
+# 自动打包厨师端 APK 并发布到 GitHub Release。
+#
+# 触发方式：
+#   1. 推送 v* 标签（推荐）：git tag v1.0.0 && git push origin v1.0.0
+#   2. 手动 Run workflow（GitHub Actions 页面）
+#
+# BASE_URL 默认 http://localhost:8000，请在 GitHub 仓库
+#   Settings → Secrets and variables → Actions → Variables
+# 里加一条 BACKEND_URL（会自动覆盖默认值）。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: "后端 BASE_URL（如 http://192.168.5.2:8000）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Set build vars
+        id: vars
+        run: |
+          # 优先级：workflow_dispatch input > repo variable > 默认值
+          DEFAULT="http://localhost:8000"
+          INPUT="${{ github.event.inputs.backend_url }}"
+          REPO_VAR="${{ vars.BACKEND_URL }}"
+          if [ -n "$INPUT" ]; then BASE="$INPUT";
+          elif [ -n "$REPO_VAR" ]; then BASE="$REPO_VAR";
+          else BASE="$DEFAULT"; fi
+
+          RUN_TAG="${GITHUB_REF_NAME:-${{ github.run_id }}}"
+          TAG_NAME="${GITHUB_REF_NAME}"
+          APP_VERSION="${TAG_NAME:-run-$RUN_TAG}"
+
+          echo "BASE_URL=$BASE" >> "$GITHUB_OUTPUT"
+          echo "RUN_TAG=$RUN_TAG" >> "$GITHUB_OUTPUT"
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_OUTPUT"
+
+          echo ">>> 构建参数：BASE_URL=$BASE  RUN_TAG=$RUN_TAG  APP_VERSION=$APP_VERSION"
+
+      - name: Build debug APK
+        run: |
+          flutter build apk --debug \
+            --dart-define=BASE_URL=${{ steps.vars.outputs.BASE_URL }}
+          cp build/app/outputs/flutter-apk/app-debug.apk \
+            build/app/outputs/flutter-apk/chef-debug-${{ steps.vars.outputs.RUN_TAG }}.apk
+
+      - name: Build release APK
+        run: |
+          flutter build apk --release \
+            --dart-define=BASE_URL=${{ steps.vars.outputs.BASE_URL }}
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            build/app/outputs/flutter-apk/chef-release-${{ steps.vars.outputs.RUN_TAG }}.apk
+
+      - name: Upload debug APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chef-debug-apk
+          path: build/app/outputs/flutter-apk/*debug*.apk
+          retention-days: 7
+
+      - name: Upload release APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chef-release-apk
+          path: build/app/outputs/flutter-apk/*release*.apk
+          retention-days: 7
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.TAG_NAME }}
+          name: "星星厨房厨师端 ${{ steps.vars.outputs.APP_VERSION }}"
+          body: |
+            ## 自动构建 · ${{ steps.vars.outputs.TAG_NAME }}
+
+            提交：${{ github.sha }}
+            作者：${{ github.actor }}
+            后端 BASE_URL：${{ steps.vars.outputs.BASE_URL }}
+
+            ### 附件
+
+            - `chef-release-${{ steps.vars.outputs.RUN_TAG }}.apk` — release 构建（当前仍使用 debug 签名，正式分发前请配置 release keystore）
+            - `chef-debug-${{ steps.vars.outputs.RUN_TAG }}.apk` — debug 构建
+
+          files: |
+            build/app/outputs/flutter-apk/*debug*.apk
+            build/app/outputs/flutter-apk/*release*.apk
